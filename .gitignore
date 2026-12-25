@@ -11,3 +11,6 @@ config.json
 bin/*.json
 *.ytdl
 *.part
+
+downloads/
+!.dockerignore

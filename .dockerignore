@@ -1,0 +1,17 @@
+.git
+.gitignore
+Dockerfile
+docker-compose.yml
+.dockerignore
+README.md
+LICENSE
+downloads/
+node_modules/
+package.json
+package-lock.json
+config.json
+anime.list
+**/*.mp4
+**/*.part
+**/*.ytdl
+**/.source.json
