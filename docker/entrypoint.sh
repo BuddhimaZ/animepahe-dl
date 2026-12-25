@@ -52,6 +52,28 @@ if [[ ! -s "$DATA_DIR/config.json" ]]; then
     fi
 fi
 
+# Cloudflare checks the user-agent against the TLS fingerprint, so a config.json
+# written for one browser and a shim impersonating another gets a 403 challenge.
+warn_target_mismatch() {
+    local ua target family
+    ua="$(jq -r '.ua // ""' "$DATA_DIR/config.json" 2>/dev/null || true)"
+    target="${CURL_IMPERSONATE_TARGET-chrome154}"
+    [[ -z "$ua" || -z "$target" ]] && return 0
+
+    case "$ua" in
+        *Firefox/*) family="firefox" ;;
+        *Chrome/*)  family="chrome" ;;
+        *Safari/*)  family="safari" ;;
+        *)          return 0 ;;
+    esac
+
+    if [[ "$target" != "$family"* ]]; then
+        printf "%b\n" "\033[33m[WARNING]\033[0m config.json's user-agent is $family, but CURL_IMPERSONATE_TARGET is '$target'." >&2
+        printf "%b\n" "\033[33m[WARNING]\033[0m Cloudflare will likely answer 403. Set a $family target, or write a $family config.json." >&2
+    fi
+}
+warn_target_mismatch
+
 if ! cmp -s /app/animepahe-dl.sh "$SCRIPT"; then
     cp /app/animepahe-dl.sh "$SCRIPT" || die "Cannot write to $DATA_DIR. Check the volume's permissions."
     chmod +x "$SCRIPT"

@@ -21,6 +21,10 @@ services:
       ANIMEPAHE_ARGS: ${ANIMEPAHE_ARGS:-}
       # Set to 0 to fail instead of auto-fetching a missing config.json
       ANIMEPAHE_AUTO_CF: ${ANIMEPAHE_AUTO_CF:-1}
+      # Browser curl-impersonate mimics; must match config.json's user-agent.
+      # Use a chrome<major> target for a config.json copied from Chrome, or a
+      # firefox<major> one for a config.json written by getcf.js.
+      CURL_IMPERSONATE_TARGET: ${CURL_IMPERSONATE_TARGET-chrome154}
     # Downloads are written as this user; override to match your host user, e.g.
     # user: "1000:1000"
 

@@ -55,13 +55,14 @@ RUN set -eux; \
     mkdir -p /opt/curl-impersonate; \
     curl -fsSL "$url" | tar -xz -C /opt/curl-impersonate; \
     chmod +x /opt/curl-impersonate/curl-impersonate /opt/curl-impersonate/curl_*; \
-    ln -s /opt/curl-impersonate/curl-impersonate /usr/local/bin/curl-impersonate; \
-    curl-impersonate --version
+    /opt/curl-impersonate/curl-impersonate --version
 
 # yt-dlp with curl-cffi, so `--impersonate chrome` works
 ENV VIRTUAL_ENV=/opt/venv
 RUN python3 -m venv "$VIRTUAL_ENV"
-ENV PATH="$VIRTUAL_ENV/bin:/opt/curl-impersonate:$PATH"
+# /opt/curl-impersonate goes last: the shim in /usr/local/bin must win for the
+# bare `curl-impersonate` name, while the curl_<browser> wrappers stay reachable
+ENV PATH="$VIRTUAL_ENV/bin:$PATH:/opt/curl-impersonate"
 RUN pip install --no-cache-dir --upgrade pip \
     && pip install --no-cache-dir "yt-dlp[default,curl-cffi]" \
     && yt-dlp --version
@@ -78,12 +79,16 @@ RUN npm install --no-fund --no-audit --omit=dev camoufox playwright-core \
 
 COPY animepahe-dl.sh getcf.js ./
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
+COPY docker/curl-impersonate /usr/local/bin/curl-impersonate
 # Strip CRs: a clone made on Windows checks the scripts out with CRLF endings,
 # which Linux cannot exec ("/usr/bin/env: 'bash\r': No such file or directory")
-RUN sed -i 's/\r$//' animepahe-dl.sh getcf.js /usr/local/bin/entrypoint.sh \
-    && chmod +x animepahe-dl.sh getcf.js /usr/local/bin/entrypoint.sh \
+RUN sed -i 's/\r$//' animepahe-dl.sh getcf.js /usr/local/bin/entrypoint.sh /usr/local/bin/curl-impersonate \
+    && chmod +x animepahe-dl.sh getcf.js /usr/local/bin/entrypoint.sh /usr/local/bin/curl-impersonate \
     # getcf.js writes config.json beside itself; keep it in the mounted volume
     && ln -s /data/config.json /app/config.json
+
+# The browser the shim impersonates; match it to config.json's user-agent
+ENV CURL_IMPERSONATE_TARGET=chrome154
 
 # Downloads, config.json and anime.list all live here
 ENV ANIMEPAHE_DATA_DIR=/data

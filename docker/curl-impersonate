@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+#
+# Shim for the real curl-impersonate binary, first on PATH as `curl-impersonate`.
+#
+# animepahe-dl.sh calls `curl-impersonate` with no --impersonate target. In
+# curl-impersonate v2 that means no impersonation at all: the request goes out
+# with curl's own TLS/HTTP2 fingerprint while -A sets a browser user-agent, and
+# Cloudflare rejects that mismatch with a 403 challenge page. This injects a
+# target so the handshake matches the user-agent the script sends.
+#
+#   CURL_IMPERSONATE_TARGET=chrome154   pick the target (see curl_* wrappers in
+#                                       /opt/curl-impersonate for the full list)
+#   CURL_IMPERSONATE_TARGET=            empty: pass through, no impersonation
+#
+# A --impersonate argument on the command line always wins.
+
+set -euo pipefail
+
+REAL="/opt/curl-impersonate/curl-impersonate"
+TARGET="${CURL_IMPERSONATE_TARGET-chrome154}"
+
+for arg in "$@"; do
+    case "$arg" in
+        --impersonate|--impersonate=*)
+            exec "$REAL" "$@"
+            ;;
+    esac
+done
+
+if [[ -z "$TARGET" ]]; then
+    exec "$REAL" "$@"
+fi
+
+exec "$REAL" --impersonate "$TARGET" "$@"

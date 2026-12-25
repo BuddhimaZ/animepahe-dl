@@ -14,7 +14,7 @@ everything it writes (episodes, `anime.list`, `config.json`) lands in a mounted 
 - [Refreshing config.json](#refreshing-configjson)
 - [Configuration](#configuration)
 - [How it works](#how-it-works)
-- [Known limitation: Cloudflare](#known-limitation-cloudflare)
+- [Cloudflare and the impersonation target](#cloudflare-and-the-impersonation-target)
 - [Troubleshooting](#troubleshooting)
 
 ## What was added
@@ -24,6 +24,7 @@ everything it writes (episodes, `anime.list`, `config.json`) lands in a mounted 
 | `Dockerfile` | Builds an image with every dependency of `animepahe-dl.sh` and `getcf.js` |
 | `docker-compose.yml` | Two services: `animepahe-dl` (the downloader) and `getcf` (cf_clearance refresh) |
 | `docker/entrypoint.sh` | Passes arguments to the script and keeps its working directory on the volume |
+| `docker/curl-impersonate` | Shim that gives curl-impersonate a browser to impersonate, see below |
 | `.dockerignore` | Keeps the build context (and your `config.json`) out of the image |
 
 No existing file was modified apart from `.gitignore`, which now ignores the `downloads/`
@@ -39,8 +40,11 @@ docker compose run --rm animepahe-dl -a 'one punch man' -e 1
 The first build takes a few minutes: it downloads `curl-impersonate`, installs `yt-dlp`, and
 bakes in the Camoufox/Camoucat Firefox build (~1.3 GB download, so the image is large).
 
-There is no `config.json` step to do by hand — on the first run, if `config.json` is missing,
-the container launches the headless browser itself and writes one.
+If `config.json` is missing, the container launches the headless browser and writes one itself.
+That cookie did not survive Cloudflare in testing, though, so the reliable setup is to copy `cf`
+and `ua` out of Chrome into `downloads/config.json` and match `CURL_IMPERSONATE_TARGET` to your
+Chrome version — see [Cloudflare and the impersonation
+target](#cloudflare-and-the-impersonation-target).
 
 ## Usage
 
@@ -113,9 +117,11 @@ docker compose run --rm getcf
 ```
 
 That runs `getcf.js` against the Firefox build baked into the image and rewrites
-`downloads/config.json`. You can still write the file by hand — see
-[Manual configuration](README.md#manual-configuration) — and set `ANIMEPAHE_AUTO_CF=0` to stop
-the container from fetching one automatically.
+`downloads/config.json`. Set `ANIMEPAHE_AUTO_CF=0` to stop the container from fetching one
+automatically.
+
+Writing the file by hand from Chrome ([Manual configuration](README.md#manual-configuration)) is
+currently the more reliable route; the next section explains why.
 
 ## Configuration
 
@@ -125,6 +131,7 @@ the container from fetching one automatically.
 | `ANIMEPAHE_ARGS` | *(empty)* | Script arguments for `docker compose up` |
 | `ANIMEPAHE_AUTO_CF` | `1` | Fetch a `config.json` automatically when it's missing |
 | `ANIMEPAHE_DATA_DIR` | `/data` | Data directory inside the container |
+| `CURL_IMPERSONATE_TARGET` | `chrome154` | Browser curl-impersonate mimics; must match `config.json`'s user-agent |
 
 Build arguments: `CURL_IMPERSONATE_VERSION` (default `2.5.0`) pins the
 [curl-impersonate](https://github.com/lexiforest/curl-impersonate) release. `amd64` and
@@ -160,22 +167,62 @@ a symlink (`/app/config.json` → `/data/config.json`), since Node's `writeFile`
 The image also strips carriage returns from the scripts at build time, so a repository cloned on
 Windows with `core.autocrlf=true` still produces a working image.
 
-## Known limitation: Cloudflare
+## Cloudflare and the impersonation target
 
-Fetching a clearance works, but replaying it from `curl-impersonate` was rejected with HTTP 403
-("Just a moment..." challenge) in testing on 2026-12-26 — with the default target and with the
-`firefox160`, `firefox155` and `chrome154` profiles.
+Cloudflare ties `cf_clearance` to the TLS/HTTP2 fingerprint of the client that solved the
+challenge, so the cookie only works if the request's handshake matches the user-agent sent
+alongside it. Two things have to line up.
 
-This looks like a property of the `cf_clearance` approach itself rather than of the container:
-Cloudflare binds the cookie to the TLS/HTTP2 fingerprint of the browser that solved the
-challenge, and `curl-impersonate` has no profile matching the Firefox 159 beta build that
-Camoucat now ships. The container runs the upstream workflow unmodified, so if the clearance
-stops being accepted, the fix belongs in the script's HTTP layer, not in the image.
+**1. curl has to impersonate something.** `animepahe-dl.sh` calls `curl-impersonate` with no
+`--impersonate` target, and curl-impersonate v2 then does no impersonation at all — it sends
+curl's own fingerprint under a browser user-agent, which is exactly the mismatch Cloudflare
+looks for:
+
+| Invocation | User-agent sent | JA4 |
+| --- | --- | --- |
+| `curl-impersonate` (no target) | `curl/8.23.0-IMPERSONATE` | `t13d2713h2_b4f9224df7c1_…` |
+| `curl-impersonate --impersonate chrome154` | `…Chrome/154.0.0.0…` | `t13d1517h2_8daaf6152771_…` |
+
+The image therefore puts a shim ahead of the real binary on `PATH`
+([`docker/curl-impersonate`](docker/curl-impersonate)) that injects
+`--impersonate $CURL_IMPERSONATE_TARGET` (default `chrome154`) when the command line has no
+target of its own. `animepahe-dl.sh` stays unmodified. An explicit `--impersonate` argument
+always wins, and setting `CURL_IMPERSONATE_TARGET=` (empty) restores the plain behaviour.
+
+**2. The target has to match `config.json`.** A Chrome user-agent over a Firefox handshake
+fails just as surely. The entrypoint warns when the two families disagree:
+
+```
+[WARNING] config.json's user-agent is firefox, but CURL_IMPERSONATE_TARGET is 'chrome154'.
+```
+
+### Which config.json to use
+
+Copying `cf` and `ua` out of **Chrome** ([Manual configuration](README.md#manual-configuration))
+and matching `CURL_IMPERSONATE_TARGET` to your Chrome major version is the combination
+curl-impersonate is built for:
+
+```bash
+CURL_IMPERSONATE_TARGET=chrome154 docker compose run --rm animepahe-dl -a 'bleach' -e 1
+```
+
+Check your version at `chrome://version`. Release 2.5.0 ships `chrome142`, `chrome145`,
+`chrome146`, `chrome150`, `chrome151`, `chrome152` and `chrome154`, plus older versions,
+`_macos` variants, and `firefox`/`safari`/`edge` targets — see the `curl_*` wrappers in
+`/opt/curl-impersonate`. Your browser and the container must also share a public IP, which they
+do under Docker Desktop unless the browser is on a VPN the container isn't.
+
+A `config.json` written by `getcf.js` did **not** work in testing on 2026-12-26: a freshly
+fetched clearance was still answered with 403 under `firefox160`, `firefox155` and the default
+target. Camoucat ships a Firefox 159 beta build with anti-fingerprinting patches, and
+curl-impersonate has no profile matching it. So `getcf` is useful for getting a cookie quickly,
+but the Chrome route above is the one to reach for when the API returns the challenge page.
 
 ## Troubleshooting
 
 **`No search result... Need a new cf value in config.json`** — the clearance expired or was
-rejected. Run `docker compose run --rm getcf`, and see the section above.
+rejected. Check the `CURL_IMPERSONATE_TARGET` warning first, then refresh the cookie; see
+[Cloudflare and the impersonation target](#cloudflare-and-the-impersonation-target).
 
 **`fzf` exits immediately / no anime list appears** — you are running without a TTY. Use
 `docker compose run` rather than `docker compose up`, and drop `-T` if you added it.
